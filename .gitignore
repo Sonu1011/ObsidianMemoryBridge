@@ -1,0 +1,5 @@
+node_modules/
+.obsidian/
+implementation_plan.md
+query.mjs
+.env

@@ -1,0 +1,32 @@
+{
+  "name": "customantigravityplugin",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "node esbuild.config.mjs production",
+    "test": "node test/smoke.mjs",
+    "deploy": "node esbuild.config.mjs production && copy main.js d:\\SecondBrain\\.obsidian\\plugins\\memory-bridge\\main.js /Y",
+    "dev:deploy": "node -e \"const {execSync}=require('child_process');const chokidar=require('chokidar');const deploy=()=>{try{execSync('node esbuild.config.mjs production');execSync('copy main.js d:\\\\SecondBrain\\\\.obsidian\\\\plugins\\\\memory-bridge\\\\main.js /Y');console.log('[deploy] Deployed',new Date().toLocaleTimeString())}catch(e){console.error(e.message)}};deploy();chokidar.watch('src/**/*.ts').on('change',deploy)\""
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "@types/marked": "^5.0.2",
+    "@types/node": "^25.6.2",
+    "builtin-modules": "^5.1.0",
+    "esbuild": "^0.28.0",
+    "obsidian": "^1.12.3",
+    "tslib": "^2.8.1",
+    "typescript": "^6.0.3"
+  },
+  "dependencies": {
+    "@lancedb/lancedb": "^0.27.2",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "apache-arrow": "^18.1.0",
+    "marked": "^18.0.3"
+  }
+}

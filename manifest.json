@@ -1,0 +1,10 @@
+{
+  "id": "memory-bridge",
+  "name": "Memory Bridge",
+  "version": "1.0.1",
+  "minAppVersion": "1.4.0",
+  "description": "Provider-agnostic memory system and MCP server for AI-assisted coding and research workflows.",
+  "author": "Antigravity",
+  "authorUrl": "",
+  "isDesktopOnly": true
+}
