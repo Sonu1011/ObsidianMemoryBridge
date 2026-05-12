@@ -1,13 +1,33 @@
-import { App, PluginSettingTab, Setting, Notice } from 'obsidian';
+import { App, PluginSettingTab, Setting, Notice, Modal } from 'obsidian';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as os from 'os';
 import MemoryBridgePlugin from '../main';
-
-type NodeFS = typeof import('fs');
-type NodeOS = typeof import('os');
-type NodePath = typeof import('path');
+import {
+  fetchOllamaModels,
+  fetchOpenRouterModels,
+  fetchOpenAIModels,
+  fetchOpenAIEmbeddingModels,
+  fetchOpenAICompatibleModels,
+  fetchAnthropicModels,
+  fetchGeminiModels,
+  fetchGeminiEmbeddingModels,
+  fetchAntigravityModels,
+} from './model-registry';
 
 export class MemoryBridgeSettingTab extends PluginSettingTab {
   plugin: MemoryBridgePlugin;
   private tempPath: string = '';
+
+  // Model cache: keyed by "chat:{providerId}" or "emb:{providerId}"
+  private chatModelCache = new Map<string, string[]>();
+  private embModelCache  = new Map<string, string[]>();
+  private chatLoading    = false;
+  private embLoading     = false;
+  /** Stores fetch error messages so renderModelDropdown can surface them */
+  private modelErrors    = new Map<string, string>();
+  /** Persistent container for the workspace paths list — updated in-place */
+  private pathsContainer: HTMLElement | null = null;
 
   constructor(app: App, plugin: MemoryBridgePlugin) {
     super(app, plugin);
@@ -37,14 +57,25 @@ export class MemoryBridgeSettingTab extends PluginSettingTab {
         .addOption('anthropic', 'Anthropic (claude)')
         .addOption('gemini', 'Gemini')
         .setValue(this.plugin.settings.chatProviderId)
-        .onChange(async v => { this.plugin.settings.chatProviderId = v; await this.plugin.saveSettings(); }));
+        .onChange(async v => {
+          this.plugin.settings.chatProviderId = v;
+          await this.plugin.saveSettings();
+          // Clear cache for new provider so models are re-fetched
+          this.chatModelCache.delete(v);
+          this.display();
+        }));
 
-    new Setting(containerEl)
-      .setName('Chat model name')
-      .setDesc('e.g. anthropic/claude-3.5-haiku, qwen2.5-coder:latest, gpt-4o')
-      .addText(t => t
-        .setValue(this.plugin.settings.chatModelName)
-        .onChange(async v => { this.plugin.settings.chatModelName = v; await this.plugin.saveSettings(); }));
+    this.renderModelDropdown(
+      containerEl,
+      'Chat model',
+      'Select a model for the chosen provider, or enter a custom name.',
+      this.plugin.settings.chatProviderId,
+      this.chatModelCache,
+      this.chatLoading,
+      this.plugin.settings.chatModelName,
+      async v => { this.plugin.settings.chatModelName = v; await this.plugin.saveSettings(); },
+      /* isChat */ true,
+    );
 
     new Setting(containerEl)
       .setName('Embedding provider')
@@ -54,14 +85,24 @@ export class MemoryBridgeSettingTab extends PluginSettingTab {
         .addOption('antigravity', 'Antigravity')
         .addOption('openai', 'Openai')
         .setValue(this.plugin.settings.embeddingProviderId)
-        .onChange(async v => { this.plugin.settings.embeddingProviderId = v; await this.plugin.saveSettings(); }));
+        .onChange(async v => {
+          this.plugin.settings.embeddingProviderId = v;
+          await this.plugin.saveSettings();
+          this.embModelCache.delete(v);
+          this.display();
+        }));
 
-    new Setting(containerEl)
-      .setName('Embedding model name')
-      .setDesc('Nomic-embed-text, text-embedding-3-small, etc.')
-      .addText(t => t
-        .setValue(this.plugin.settings.embeddingModelName)
-        .onChange(async v => { this.plugin.settings.embeddingModelName = v; await this.plugin.saveSettings(); }));
+    this.renderModelDropdown(
+      containerEl,
+      'Embedding model',
+      'Select an embedding model for the chosen provider.',
+      this.plugin.settings.embeddingProviderId,
+      this.embModelCache,
+      this.embLoading,
+      this.plugin.settings.embeddingModelName,
+      async v => { this.plugin.settings.embeddingModelName = v; await this.plugin.saveSettings(); },
+      /* isChat */ false,
+    );
 
     // =========================================
     // ENDPOINTS
@@ -94,27 +135,81 @@ export class MemoryBridgeSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName('Openrouter API key')
       .setDesc('Get yours at openrouter.ai/keys')
-      .addText(t => t
-        .setPlaceholder('Sk-or-v1-...')
-        .setValue(this.plugin.settings.openrouterApiKey)
-        .onChange(async v => { this.plugin.settings.openrouterApiKey = v; await this.plugin.saveSettings(); }));
+      .addText(t => {
+        t.setPlaceholder('sk-or-v1-...')
+          .setValue(this.plugin.settings.openrouterApiKey)
+          .onChange(async v => {
+            this.plugin.settings.openrouterApiKey = v;
+            await this.plugin.saveSettings();
+            this.clearCacheAndDisplay('openrouter');
+          });
+        t.inputEl.type = 'password';
+        t.inputEl.addEventListener('blur', async () => {
+          if (this.plugin.settings.openrouterApiKey !== t.inputEl.value) {
+            this.plugin.settings.openrouterApiKey = t.inputEl.value;
+            await this.plugin.saveSettings();
+            this.clearCacheAndDisplay('openrouter');
+          }
+        });
+      });
 
     new Setting(containerEl)
       .setName('Openai API key')
       .setDesc('Used if embedding provider is openai (openrouter has no embedding API — use ollama or openai for embeddings)')
-      .addText(t => t
-        .setPlaceholder('Sk-...')
-        .setValue(this.plugin.settings.openaiApiKey)
-        .onChange(async v => { this.plugin.settings.openaiApiKey = v; await this.plugin.saveSettings(); }));
+      .addText(t => {
+        t.setPlaceholder('sk-...')
+          .setValue(this.plugin.settings.openaiApiKey)
+          .onChange(async v => {
+            this.plugin.settings.openaiApiKey = v;
+            await this.plugin.saveSettings();
+            this.clearCacheAndDisplay('openai');
+            this.clearCacheAndDisplay('openai-compatible');
+          });
+        t.inputEl.type = 'password';
+        t.inputEl.addEventListener('blur', async () => {
+          if (this.plugin.settings.openaiApiKey !== t.inputEl.value) {
+            this.plugin.settings.openaiApiKey = t.inputEl.value;
+            await this.plugin.saveSettings();
+            this.clearCacheAndDisplay('openai');
+            this.clearCacheAndDisplay('openai-compatible');
+          }
+        });
+      });
 
-    new Setting(containerEl).setName('Anthropic API key').addText(t => t
-      .setPlaceholder('Sk-ant-...')
-      .setValue(this.plugin.settings.anthropicApiKey)
-      .onChange(async v => { this.plugin.settings.anthropicApiKey = v; await this.plugin.saveSettings(); }));
+    new Setting(containerEl).setName('Anthropic API key').addText(t => {
+      t.setPlaceholder('sk-ant-...')
+        .setValue(this.plugin.settings.anthropicApiKey)
+        .onChange(async v => {
+          this.plugin.settings.anthropicApiKey = v;
+          await this.plugin.saveSettings();
+          this.clearCacheAndDisplay('anthropic');
+        });
+      t.inputEl.type = 'password';
+      t.inputEl.addEventListener('blur', async () => {
+        if (this.plugin.settings.anthropicApiKey !== t.inputEl.value) {
+          this.plugin.settings.anthropicApiKey = t.inputEl.value;
+          await this.plugin.saveSettings();
+          this.clearCacheAndDisplay('anthropic');
+        }
+      });
+    });
 
-    new Setting(containerEl).setName('Gemini API key').addText(t => t
-      .setValue(this.plugin.settings.geminiApiKey)
-      .onChange(async v => { this.plugin.settings.geminiApiKey = v; await this.plugin.saveSettings(); }));
+    new Setting(containerEl).setName('Gemini API key').addText(t => {
+      t.setValue(this.plugin.settings.geminiApiKey)
+        .onChange(async v => {
+          this.plugin.settings.geminiApiKey = v;
+          await this.plugin.saveSettings();
+          this.clearCacheAndDisplay('gemini');
+        });
+      t.inputEl.type = 'password';
+      t.inputEl.addEventListener('blur', async () => {
+        if (this.plugin.settings.geminiApiKey !== t.inputEl.value) {
+          this.plugin.settings.geminiApiKey = t.inputEl.value;
+          await this.plugin.saveSettings();
+          this.clearCacheAndDisplay('gemini');
+        }
+      });
+    });
 
     // =========================================
     // WORKSPACE MAPPING
@@ -125,8 +220,8 @@ export class MemoryBridgeSettingTab extends PluginSettingTab {
       .setName('About workspace mapping')
       .setDesc('Only the folders listed here will be mapped by the cartography engine. Nothing is mapped automatically. Add folders explicitly, or use the "map workspace folder..." command.');
 
-    const pathsContainer = containerEl.createDiv();
-    this.renderWorkspacePaths(pathsContainer);
+    this.pathsContainer = containerEl.createDiv();
+    this.renderWorkspacePaths(this.pathsContainer);
 
     new Setting(containerEl)
       .setName('Add workspace folder')
@@ -231,12 +326,9 @@ export class MemoryBridgeSettingTab extends PluginSettingTab {
       .addButton(btn => btn
         .setButtonText('Auto-configure all')
         .setCta()
-        .onClick(() => {
+        .onClick(async () => {
           try {
-            const fs = (window as unknown as { require: (mod: string) => unknown }).require('fs') as NodeFS;
-            const os = (window as unknown as { require: (mod: string) => unknown }).require('os') as NodeOS;
-            const path = (window as unknown as { require: (mod: string) => unknown }).require('path') as NodePath;
-
+            new Notice('Auto-configuring AI clients...');
             const homedir = os.homedir();
             const platform = os.platform();
 
@@ -275,11 +367,15 @@ export class MemoryBridgeSettingTab extends PluginSettingTab {
               successCount++;
             }
 
-            new Notice(`Auto-configured ${successCount} ai clients! please restart them.`);
+            if (successCount > 0) {
+              new Notice(`✅ Auto-configured ${successCount} AI clients! Please restart them.`);
+            } else {
+              new Notice('⚠ No AI clients could be configured.');
+            }
 
           } catch (err) {
             console.error('[Memory bridge] failed to configure mcp clients:', err);
-            new Notice('Failed to configure clients. See console for details.');
+            new Notice('❌ Failed to configure clients. See console for details.');
           }
         }));
 
@@ -347,16 +443,245 @@ export class MemoryBridgeSettingTab extends PluginSettingTab {
           .onClick(async () => {
             new Notice(`Memory bridge: mapping ${path}...`);
             await this.plugin.mapWorkspacePath(path);
-            new Notice(`Memory bridge: mapped ${path} successfully!`);
+            // Success/failure notices are emitted by the cartographer itself
           }))
         .addButton(btn => btn
           .setButtonText('Remove')
           .setWarning()
-          .onClick(async () => {
-            this.plugin.settings.workspacePaths = this.plugin.settings.workspacePaths.filter(p => p !== path);
-            await this.plugin.saveSettings();
-            this.display();
+          .onClick(() => {
+            new ConfirmDeleteModal(this.app, path, async () => {
+              new Notice(`Memory bridge: removing "${path.split(/[\/\\]/).pop()}"...`);
+              await this.plugin.removeWorkspacePath(path);
+              new Notice(`Removed workspace and deleted vault folder for "${path.split(/[\/\\]/).pop()}".`);
+              this.display();
+            }).open();
           }));
     }
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  // Model dropdown helpers
+  // ─────────────────────────────────────────────────────────────
+
+  /**
+   * Clears the caches for a specific provider and updates the display.
+   * Useful when API keys change and models must be re-fetched.
+   */
+  private clearCacheAndDisplay(providerId: string): void {
+    this.chatModelCache.delete(providerId);
+    this.embModelCache.delete(providerId);
+    this.modelErrors.delete(`chat:${providerId}`);
+    this.modelErrors.delete(`emb:${providerId}`);
+    if (this.containerEl.isConnected) {
+      this.display();
+    }
+  }
+
+  /**
+   * Renders a model-selection row with:
+   *   • a dropdown populated from the cache (or "Loading…")
+   *   • a hidden text input that appears when the user picks "✎ Custom…"
+   * Triggers a background fetch if the cache is cold.
+   */
+  private renderModelDropdown(
+    container: HTMLElement,
+    name: string,
+    desc: string,
+    providerId: string,
+    cache: Map<string, string[]>,
+    isLoading: boolean,
+    currentValue: string,
+    onChange: (v: string) => Promise<void>,
+    isChat: boolean,
+  ): void {
+    const CUSTOM = '__custom__';
+    const errKey = (isChat ? 'chat:' : 'emb:') + providerId;
+
+    // Kick off async fetch if not cached yet
+    if (!cache.has(providerId) && !isLoading) {
+      void this.loadModels(providerId, cache, isChat);
+      return; // will re-render once loaded
+    }
+
+    const models = cache.get(providerId) ?? [];
+    const fetchError = this.modelErrors.get(errKey);
+    const isCustomValue = currentValue !== '' && !models.includes(currentValue);
+    // Open custom input by default when fetch failed or list is empty
+    const defaultCustom = !!fetchError || (models.length === 0);
+
+    const finalDesc = fetchError
+      ? `⚠ ${fetchError}`
+      : (models.length > 0 ? desc : `${desc} — no models returned, enter one manually.`);
+
+    const setting = new Setting(container).setName(name).setDesc(finalDesc);
+
+    // Add a ⟳ Refresh button for ALL providers (every one now has a live API)
+    setting.addExtraButton(btn => btn
+      .setIcon('refresh-cw')
+      .setTooltip('Refresh model list from provider API')
+      .onClick(() => {
+        cache.delete(providerId);
+        this.modelErrors.delete(errKey);
+        this.display();
+      }));
+
+    let customInputEl: HTMLInputElement | null = null;
+
+    setting.addDropdown(dd => {
+      if (models.length === 0) {
+        dd.addOption('__none__', fetchError ? '— fetch failed —' : '— no models loaded —');
+        dd.addOption(CUSTOM, '✎  Enter custom model…');
+        dd.setValue(CUSTOM);
+      } else {
+        // If the saved value is not in the live list, keep it selectable at the top
+        if (isCustomValue) {
+          dd.addOption(currentValue, `${currentValue} ✎`);
+        }
+        for (const m of models) {
+          dd.addOption(m, m);
+        }
+        dd.addOption(CUSTOM, '✎  Enter custom model…');
+        dd.setValue(isCustomValue ? currentValue : currentValue || (models[0] ?? ''));
+      }
+
+      dd.onChange(async v => {
+        if (v === CUSTOM || v === '__none__') {
+          if (customInputEl) { wrap.style.display = ''; customInputEl.focus(); }
+        } else {
+          wrap.style.display = 'none';
+          await onChange(v);
+        }
+      });
+    });
+
+    // Custom text input — appended to the parent container as a sibling AFTER
+    // the setting row so it renders as a full-width block below the dropdown.
+    const wrap = container.createDiv();
+    wrap.style.cssText = [
+      `display:${defaultCustom || isCustomValue ? '' : 'none'}`,
+      'padding:4px 12px 10px 12px',
+      'margin-top:-8px',   // pull up tight under the setting row
+    ].join(';');
+
+    const inp = wrap.createEl('input', {
+      type: 'text',
+      placeholder: 'Exact model name, e.g. my-provider/my-model-id',
+    }) as HTMLInputElement;
+    inp.value = isCustomValue ? currentValue : '';
+    inp.style.cssText = [
+      'width:100%',
+      'box-sizing:border-box',
+      'padding:6px 10px',
+      'height:32px',
+      'font-size:var(--font-text-size)',
+      'background:var(--background-primary)',
+      'color:var(--text-normal)',
+      'border:1px solid var(--background-modifier-border)',
+      'border-radius:4px',
+      'outline:none',
+    ].join(';');
+    customInputEl = inp;
+
+    if (isCustomValue) wrap.style.display = '';
+
+    inp.addEventListener('keydown', async (e: KeyboardEvent) => {
+      if (e.key === 'Enter') {
+        const v = inp.value.trim();
+        if (v) { await onChange(v); this.display(); }
+      }
+    });
+    inp.addEventListener('blur', async () => {
+      const v = inp.value.trim();
+      if (v && v !== currentValue) { await onChange(v); }
+    });
+  }
+
+  /**
+   * Fetches models for the given provider into `cache`, then re-renders.
+   * For Ollama → hits the local REST API.
+   * For OpenRouter → hits the OpenRouter API (needs API key).
+   * All others → uses the static registry immediately.
+   */
+  private async loadModels(
+    providerId: string,
+    cache: Map<string, string[]>,
+    isChat: boolean,
+  ): Promise<void> {
+    if (isChat) this.chatLoading = true; else this.embLoading = true;
+
+    const s = this.plugin.settings;
+    let result;
+
+    if (isChat) {
+      switch (providerId) {
+        case 'ollama':            result = await fetchOllamaModels(s.ollamaBaseUrl); break;
+        case 'openrouter':        result = await fetchOpenRouterModels(s.openrouterApiKey); break;
+        case 'openai':            result = await fetchOpenAIModels(s.openaiApiKey, s.openaiBaseUrl); break;
+        case 'openai-compatible': result = await fetchOpenAICompatibleModels(s.openaiBaseUrl, s.openaiApiKey); break;
+        case 'anthropic':         result = await fetchAnthropicModels(s.anthropicApiKey); break;
+        case 'gemini':            result = await fetchGeminiModels(s.geminiApiKey); break;
+        case 'antigravity':       result = await fetchAntigravityModels(s.antigravityBaseUrl); break;
+        default: result = { models: [], fromApi: false, error: `Unknown provider: ${providerId}` };
+      }
+    } else {
+      switch (providerId) {
+        case 'ollama':      result = await fetchOllamaModels(s.ollamaBaseUrl); break;
+        case 'openai':      result = await fetchOpenAIEmbeddingModels(s.openaiApiKey, s.openaiBaseUrl); break;
+        case 'antigravity': result = await fetchAntigravityModels(s.antigravityBaseUrl); break;
+        case 'gemini':      result = await fetchGeminiEmbeddingModels(s.geminiApiKey); break;
+        default: result = { models: [], fromApi: false, error: `Embedding not supported for provider: ${providerId}` };
+      }
+    }
+
+    const errKey = (isChat ? 'chat:' : 'emb:') + providerId;
+    cache.set(providerId, result.models);
+    if (result.error) this.modelErrors.set(errKey, result.error);
+    else this.modelErrors.delete(errKey);
+
+    if (isChat) this.chatLoading = false; else this.embLoading = false;
+
+    // Re-render only the full settings panel — but guard against the panel
+    // having been destroyed (user closed settings) to avoid stale re-renders.
+    if (this.containerEl.isConnected) {
+      this.display();
+    }
+  }
+}
+
+/** Modal that asks the user to confirm before deleting a workspace mapping and its vault folder. */
+class ConfirmDeleteModal extends Modal {
+  private workspacePath: string;
+  private onConfirm: () => Promise<void>;
+
+  constructor(app: App, workspacePath: string, onConfirm: () => Promise<void>) {
+    super(app);
+    this.workspacePath = workspacePath;
+    this.onConfirm = onConfirm;
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    const projectName = this.workspacePath.split(/[\/\\]/).pop() ?? this.workspacePath;
+
+    contentEl.createEl('h2', { text: 'Remove workspace mapping?' });
+    contentEl.createEl('p', {
+      text: `This will remove "${projectName}" from the workspace list and permanently delete the "Projects/${projectName}" folder from your vault (all notes inside will be lost).`
+    });
+
+    const btnRow = contentEl.createDiv({ cls: 'modal-button-container' });
+
+    btnRow.createEl('button', { text: 'Cancel', cls: 'mod-secondary' }).addEventListener('click', () => {
+      this.close();
+    });
+
+    const confirmBtn = btnRow.createEl('button', { text: 'Remove & delete vault folder', cls: 'mod-warning' });
+    confirmBtn.addEventListener('click', async () => {
+      this.close();
+      await this.onConfirm();
+    });
+  }
+
+  onClose() {
+    this.contentEl.empty();
   }
 }

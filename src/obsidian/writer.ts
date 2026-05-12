@@ -1,4 +1,4 @@
-import { App, TFile } from 'obsidian';
+import { App, TFile, TFolder, TAbstractFile } from 'obsidian';
 import { MemoryGovernanceLayer, GeneratedMetadata } from './governance';
 
 export class VaultWriter {
@@ -62,5 +62,32 @@ export class VaultWriter {
     }
 
     return true;
+  }
+
+  /**
+   * Deletes all notes inside a vault folder and then removes the folder itself.
+   * Used when a workspace mapping is removed from settings.
+   */
+  async deleteWorkspaceFolder(folderPath: string): Promise<void> {
+    const folder = this.app.vault.getAbstractFileByPath(folderPath);
+    if (!folder || !(folder instanceof TFolder)) {
+      console.debug(`[VaultWriter] No vault folder found at "${folderPath}" — skipping cleanup.`);
+      return;
+    }
+    await this.deleteFolderRecursive(folder);
+  }
+
+  /** Recursively delete all children, then the folder node itself. */
+  private async deleteFolderRecursive(folder: TFolder): Promise<void> {
+    // Copy children array so we iterate over a stable snapshot
+    const children: TAbstractFile[] = [...folder.children];
+    for (const child of children) {
+      if (child instanceof TFolder) {
+        await this.deleteFolderRecursive(child);
+      } else if (child instanceof TFile) {
+        await this.app.vault.delete(child);
+      }
+    }
+    await this.app.vault.delete(folder);
   }
 }

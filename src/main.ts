@@ -136,6 +136,19 @@ export default class MemoryBridgePlugin extends Plugin {
     await this.cartographer.mapPath(path);
   }
 
+  /**
+   * Removes a workspace mapping from settings and deletes the corresponding
+   * Projects/{projectName} folder from the vault.
+   */
+  async removeWorkspacePath(path: string): Promise<void> {
+    this.settings.workspacePaths = this.settings.workspacePaths.filter(p => p !== path);
+    await this.saveSettings();
+
+    const projectName = path.split(/[/\\]/).pop() ?? 'Project';
+    const vaultFolderPath = `Projects/${projectName}`;
+    await this.vaultWriter.deleteWorkspaceFolder(vaultFolderPath);
+  }
+
   onunload() {
     this.watcher?.stop();
     void (async () => {
@@ -146,7 +159,12 @@ export default class MemoryBridgePlugin extends Plugin {
   }
 
   async loadSettings() {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    const data = await this.loadData();
+    // Deep merge to avoid mutating DEFAULT_SETTINGS arrays
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, data);
+    this.settings.workspacePaths = data?.workspacePaths ? [...data.workspacePaths] : [...DEFAULT_SETTINGS.workspacePaths];
+    this.settings.safeZones = data?.safeZones ? [...data.safeZones] : [...DEFAULT_SETTINGS.safeZones];
+    this.settings.ignorePatterns = data?.ignorePatterns ? [...data.ignorePatterns] : [...DEFAULT_SETTINGS.ignorePatterns];
   }
 
   async saveSettings() {
