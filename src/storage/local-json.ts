@@ -67,7 +67,11 @@ export class LocalJsonStorage implements VectorStorage {
 
   async getChunksByFile(filePath: string): Promise<MemoryChunk[]> {
     await Promise.resolve(); // Satisfy async requirement
-    return Object.values(this.data.chunks).filter(c => c.filePath === filePath);
+    return Object.values(this.data.chunks).filter(c => 
+      c.filePath === filePath || 
+      c.filePath.endsWith('/' + filePath) || 
+      c.filePath.endsWith('\\' + filePath)
+    );
   }
 
   private filterByScope(this: void, chunks: MemoryChunk[], scope: Partial<MemoryScope>): MemoryChunk[] {

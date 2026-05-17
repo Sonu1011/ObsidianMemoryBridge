@@ -50,11 +50,10 @@ export class MemoryBridgeSettingTab extends PluginSettingTab {
       .setDesc('Model used for reasoning and architecture synthesis')
       .addDropdown(dd => dd
         .addOption('ollama', 'Ollama (local)')
-        .addOption('openrouter', 'Openrouter')
-        .addOption('antigravity', 'Antigravity')
-        .addOption('openai', 'Openai')
-        .addOption('openai-compatible', 'Openai-compatible (lm studio)')
-        .addOption('anthropic', 'Anthropic (claude)')
+        .addOption('openrouter', 'OpenRouter')
+        .addOption('openai', 'OpenAI')
+        .addOption('openai-compatible', 'OpenAI-compatible (LM Studio)')
+        .addOption('anthropic', 'Anthropic (Claude)')
         .addOption('gemini', 'Gemini')
         .setValue(this.plugin.settings.chatProviderId)
         .onChange(async v => {
@@ -82,8 +81,7 @@ export class MemoryBridgeSettingTab extends PluginSettingTab {
       .setDesc('Model used for memory vectors, must be separate from openrouter (no embedding API).')
       .addDropdown(dd => dd
         .addOption('ollama', 'Ollama (local) — recommended')
-        .addOption('antigravity', 'Antigravity')
-        .addOption('openai', 'Openai')
+        .addOption('openai', 'OpenAI')
         .setValue(this.plugin.settings.embeddingProviderId)
         .onChange(async v => {
           this.plugin.settings.embeddingProviderId = v;
@@ -132,83 +130,52 @@ export class MemoryBridgeSettingTab extends PluginSettingTab {
     // =========================================
     new Setting(containerEl).setName('API keys').setHeading();
 
-    new Setting(containerEl)
-      .setName('Openrouter API key')
-      .setDesc('Get yours at openrouter.ai/keys')
-      .addText(t => {
-        t.setPlaceholder('sk-or-v1-...')
-          .setValue(this.plugin.settings.openrouterApiKey)
-          .onChange(async v => {
-            this.plugin.settings.openrouterApiKey = v;
-            await this.plugin.saveSettings();
-            this.clearCacheAndDisplay('openrouter');
-          });
-        t.inputEl.type = 'password';
-        t.inputEl.addEventListener('blur', async () => {
-          if (this.plugin.settings.openrouterApiKey !== t.inputEl.value) {
-            this.plugin.settings.openrouterApiKey = t.inputEl.value;
-            await this.plugin.saveSettings();
-            this.clearCacheAndDisplay('openrouter');
-          }
-        });
-      });
-
-    new Setting(containerEl)
-      .setName('Openai API key')
-      .setDesc('Used if embedding provider is openai (openrouter has no embedding API — use ollama or openai for embeddings)')
-      .addText(t => {
-        t.setPlaceholder('sk-...')
-          .setValue(this.plugin.settings.openaiApiKey)
-          .onChange(async v => {
-            this.plugin.settings.openaiApiKey = v;
-            await this.plugin.saveSettings();
-            this.clearCacheAndDisplay('openai');
-            this.clearCacheAndDisplay('openai-compatible');
-          });
-        t.inputEl.type = 'password';
-        t.inputEl.addEventListener('blur', async () => {
-          if (this.plugin.settings.openaiApiKey !== t.inputEl.value) {
-            this.plugin.settings.openaiApiKey = t.inputEl.value;
-            await this.plugin.saveSettings();
-            this.clearCacheAndDisplay('openai');
-            this.clearCacheAndDisplay('openai-compatible');
-          }
-        });
-      });
-
-    new Setting(containerEl).setName('Anthropic API key').addText(t => {
-      t.setPlaceholder('sk-ant-...')
-        .setValue(this.plugin.settings.anthropicApiKey)
-        .onChange(async v => {
-          this.plugin.settings.anthropicApiKey = v;
-          await this.plugin.saveSettings();
-          this.clearCacheAndDisplay('anthropic');
-        });
-      t.inputEl.type = 'password';
-      t.inputEl.addEventListener('blur', async () => {
-        if (this.plugin.settings.anthropicApiKey !== t.inputEl.value) {
-          this.plugin.settings.anthropicApiKey = t.inputEl.value;
-          await this.plugin.saveSettings();
-          this.clearCacheAndDisplay('anthropic');
-        }
-      });
+    this.addApiKeySetting(containerEl, {
+      name: 'OpenRouter API key',
+      desc: 'Get yours at openrouter.ai/keys — also powers the Antigravity provider',
+      placeholder: 'sk-or-v1-...',
+      getValue: () => this.plugin.settings.openrouterApiKey,
+      setValue: async (v) => {
+        this.plugin.settings.openrouterApiKey = v;
+        await this.plugin.saveSettings();
+        this.clearCacheAndDisplay('openrouter');
+        this.clearCacheAndDisplay('antigravity');
+      },
     });
 
-    new Setting(containerEl).setName('Gemini API key').addText(t => {
-      t.setValue(this.plugin.settings.geminiApiKey)
-        .onChange(async v => {
-          this.plugin.settings.geminiApiKey = v;
-          await this.plugin.saveSettings();
-          this.clearCacheAndDisplay('gemini');
-        });
-      t.inputEl.type = 'password';
-      t.inputEl.addEventListener('blur', async () => {
-        if (this.plugin.settings.geminiApiKey !== t.inputEl.value) {
-          this.plugin.settings.geminiApiKey = t.inputEl.value;
-          await this.plugin.saveSettings();
-          this.clearCacheAndDisplay('gemini');
-        }
-      });
+    this.addApiKeySetting(containerEl, {
+      name: 'OpenAI API key',
+      desc: 'Used if embedding provider is OpenAI (OpenRouter has no embedding API — use Ollama or OpenAI for embeddings)',
+      placeholder: 'sk-...',
+      getValue: () => this.plugin.settings.openaiApiKey,
+      setValue: async (v) => {
+        this.plugin.settings.openaiApiKey = v;
+        await this.plugin.saveSettings();
+        this.clearCacheAndDisplay('openai');
+        this.clearCacheAndDisplay('openai-compatible');
+      },
+    });
+
+    this.addApiKeySetting(containerEl, {
+      name: 'Anthropic API key',
+      placeholder: 'sk-ant-...',
+      getValue: () => this.plugin.settings.anthropicApiKey,
+      setValue: async (v) => {
+        this.plugin.settings.anthropicApiKey = v;
+        await this.plugin.saveSettings();
+        this.clearCacheAndDisplay('anthropic');
+      },
+    });
+
+    this.addApiKeySetting(containerEl, {
+      name: 'Gemini API key',
+      placeholder: 'AIza...',
+      getValue: () => this.plugin.settings.geminiApiKey,
+      setValue: async (v) => {
+        this.plugin.settings.geminiApiKey = v;
+        await this.plugin.saveSettings();
+        this.clearCacheAndDisplay('gemini');
+      },
     });
 
     // =========================================
@@ -354,8 +321,7 @@ export class MemoryBridgeSettingTab extends PluginSettingTab {
 
               if (!config.mcpServers) config.mcpServers = {};
               (config.mcpServers as Record<string, unknown>)['memory-bridge'] = {
-                type: 'sse',
-                serverURL: `http://localhost:${this.plugin.settings.mcpPort}/mcp`
+                serverUrl: `http://localhost:${this.plugin.settings.mcpPort}/mcp`
               };
 
               const dir = path.dirname(configPath);
@@ -457,6 +423,52 @@ export class MemoryBridgeSettingTab extends PluginSettingTab {
             }).open();
           }));
     }
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  // API key helpers
+  // ─────────────────────────────────────────────────────────────
+
+  /**
+   * Creates an API-key setting row with a password input and an eye-icon
+   * toggle button to reveal/hide the key.
+   */
+  private addApiKeySetting(container: HTMLElement, opts: {
+    name: string;
+    desc?: string;
+    placeholder?: string;
+    getValue: () => string;
+    setValue: (v: string) => Promise<void>;
+  }): void {
+    const setting = new Setting(container).setName(opts.name);
+    if (opts.desc) setting.setDesc(opts.desc);
+
+    setting.addText(t => {
+      t.setPlaceholder(opts.placeholder ?? '')
+        .setValue(opts.getValue())
+        .onChange(async v => { await opts.setValue(v); });
+      t.inputEl.type = 'password';
+
+      t.inputEl.addEventListener('blur', async () => {
+        if (opts.getValue() !== t.inputEl.value) {
+          await opts.setValue(t.inputEl.value);
+        }
+      });
+    });
+
+    // Eye toggle button — added via Obsidian's extraButton API
+    setting.addExtraButton(btn => {
+      btn
+        .setIcon('eye')
+        .setTooltip('Show/hide API key')
+        .onClick(() => {
+          const inputEl = setting.controlEl.querySelector('input') as HTMLInputElement | null;
+          if (!inputEl) return;
+          const isHidden = inputEl.type === 'password';
+          inputEl.type = isHidden ? 'text' : 'password';
+          btn.setIcon(isHidden ? 'eye-off' : 'eye');
+        });
+    });
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -620,14 +632,14 @@ export class MemoryBridgeSettingTab extends PluginSettingTab {
         case 'openai-compatible': result = await fetchOpenAICompatibleModels(s.openaiBaseUrl, s.openaiApiKey); break;
         case 'anthropic':         result = await fetchAnthropicModels(s.anthropicApiKey); break;
         case 'gemini':            result = await fetchGeminiModels(s.geminiApiKey); break;
-        case 'antigravity':       result = await fetchAntigravityModels(s.antigravityBaseUrl); break;
+        case 'antigravity':       result = await fetchAntigravityModels(s.openrouterApiKey); break;
         default: result = { models: [], fromApi: false, error: `Unknown provider: ${providerId}` };
       }
     } else {
       switch (providerId) {
         case 'ollama':      result = await fetchOllamaModels(s.ollamaBaseUrl); break;
         case 'openai':      result = await fetchOpenAIEmbeddingModels(s.openaiApiKey, s.openaiBaseUrl); break;
-        case 'antigravity': result = await fetchAntigravityModels(s.antigravityBaseUrl); break;
+        case 'antigravity': result = await fetchAntigravityModels(s.openrouterApiKey); break;
         case 'gemini':      result = await fetchGeminiEmbeddingModels(s.geminiApiKey); break;
         default: result = { models: [], fromApi: false, error: `Embedding not supported for provider: ${providerId}` };
       }

@@ -26,11 +26,13 @@ export class ProviderFactory {
       case 'openai-compatible': // LM Studio, OpenRouter etc.
         return new OpenAIEmbeddingProvider(settings.openaiApiKey, settings.embeddingModelName);
       case 'antigravity':
-        return new AntigravityProvider(
-          settings.antigravityBaseUrl,
-          settings.chatModelName,
-          settings.embeddingModelName
-        );
+        return new AntigravityProvider({
+          chatModel: settings.chatModelName,
+          embeddingModel: settings.embeddingModelName,
+          openrouterApiKey: settings.openrouterApiKey,
+          geminiApiKey: settings.geminiApiKey,
+          ollamaBaseUrl: settings.ollamaBaseUrl,
+        });
       default:
         console.warn(`[ProviderFactory] Unknown embedding provider "${settings.embeddingProviderId}", falling back to Ollama.`);
         return new OllamaProvider(settings.ollamaBaseUrl, settings.chatModelName, settings.embeddingModelName);
@@ -55,11 +57,13 @@ export class ProviderFactory {
       case 'gemini':
         return new GeminiProvider(settings.geminiApiKey, settings.chatModelName);
       case 'antigravity':
-        return new AntigravityProvider(
-          settings.antigravityBaseUrl,
-          settings.chatModelName,
-          settings.embeddingModelName
-        );
+        return new AntigravityProvider({
+          chatModel: settings.chatModelName,
+          embeddingModel: settings.embeddingModelName,
+          openrouterApiKey: settings.openrouterApiKey,
+          geminiApiKey: settings.geminiApiKey,
+          ollamaBaseUrl: settings.ollamaBaseUrl,
+        });
       default:
         console.warn(`[ProviderFactory] Unknown chat provider "${settings.chatProviderId}", falling back to Ollama.`);
         return new OllamaProvider(settings.ollamaBaseUrl, settings.chatModelName, settings.embeddingModelName);

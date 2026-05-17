@@ -2,24 +2,37 @@ import { requestUrl } from 'obsidian';
 import { EmbeddingProvider, ChatProvider, Message } from './interface';
 
 /**
- * Antigravity provider — first-class provider that treats Antigravity
- * as a native memory consumer and intelligence layer.
+ * Antigravity provider — routes through the same cloud APIs that the
+ * Antigravity desktop app uses (OpenRouter for chat, Ollama for embeddings).
  *
- * Antigravity exposes an OpenAI-compatible API, so chat/embeddings are
- * standard — but we also add Antigravity-specific context injection hooks.
+ * When the user selects "Antigravity" as a provider, the plugin uses
+ * their existing API keys to access the full catalogue of models that
+ * Antigravity offers (Gemini, Claude, GPT, Llama, etc.) via OpenRouter.
  */
 export class AntigravityProvider implements ChatProvider, EmbeddingProvider {
   id = 'antigravity';
   name = 'Antigravity';
 
-  private baseUrl: string;
   private chatModel: string;
   private embeddingModel: string;
 
-  constructor(baseUrl: string, chatModel: string, embeddingModel: string = 'nomic-embed-text') {
-    this.baseUrl = baseUrl.replace(new RegExp('/$'), '');
-    this.chatModel = chatModel;
-    this.embeddingModel = embeddingModel;
+  // API keys & endpoints for routing
+  private openrouterApiKey: string;
+  private geminiApiKey: string;
+  private ollamaBaseUrl: string;
+
+  constructor(opts: {
+    chatModel: string;
+    embeddingModel?: string;
+    openrouterApiKey?: string;
+    geminiApiKey?: string;
+    ollamaBaseUrl?: string;
+  }) {
+    this.chatModel = opts.chatModel;
+    this.embeddingModel = opts.embeddingModel ?? 'nomic-embed-text';
+    this.openrouterApiKey = opts.openrouterApiKey ?? '';
+    this.geminiApiKey = opts.geminiApiKey ?? '';
+    this.ollamaBaseUrl = (opts.ollamaBaseUrl ?? 'http://localhost:11434').replace(/\/$/, '');
   }
 
   getMaxTokens(): number {
@@ -34,21 +47,19 @@ export class AntigravityProvider implements ChatProvider, EmbeddingProvider {
   }
 
   async generateEmbeddingsBatch(texts: string[]): Promise<number[][]> {
+    // Embeddings route through Ollama (local) since cloud embedding APIs
+    // are either expensive or unsupported on OpenRouter.
     try {
       const response = await requestUrl({
-        url: `${this.baseUrl}/v1/embeddings`,
+        url: `${this.ollamaBaseUrl}/api/embed`,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: this.embeddingModel, input: texts })
       });
       const data = response.json;
-      const embeddings = new Array(texts.length).fill([]);
-      for (const item of data.data ?? []) {
-        embeddings[item.index] = item.embedding;
-      }
-      return embeddings;
+      return data.embeddings ?? texts.map(() => []);
     } catch (err) {
-      console.error('[AntigravityProvider] Embedding failed:', err);
+      console.error('[AntigravityProvider] Embedding via Ollama failed:', err);
       return texts.map(() => []);
     }
   }
@@ -56,13 +67,57 @@ export class AntigravityProvider implements ChatProvider, EmbeddingProvider {
   // --- ChatProvider ---
 
   async chat(messages: Message[]): Promise<string> {
+    // Route through OpenRouter (preferred — supports all Antigravity models)
+    if (this.openrouterApiKey) {
+      return this.chatViaOpenRouter(messages);
+    }
+    // Fallback: try Gemini native API
+    if (this.geminiApiKey) {
+      return this.chatViaGemini(messages);
+    }
+    throw new Error(
+      '[AntigravityProvider] No API key configured. ' +
+      'Please add an OpenRouter or Gemini API key in Memory Bridge settings.'
+    );
+  }
+
+  private async chatViaOpenRouter(messages: Message[]): Promise<string> {
     const response = await requestUrl({
-      url: `${this.baseUrl}/v1/chat/completions`,
+      url: 'https://openrouter.ai/api/v1/chat/completions',
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${this.openrouterApiKey}`,
+      },
       body: JSON.stringify({ model: this.chatModel, messages })
     });
     return response.json.choices?.[0]?.message?.content ?? '';
+  }
+
+  private async chatViaGemini(messages: Message[]): Promise<string> {
+    // Convert OpenAI-style messages to Gemini format
+    const contents = messages
+      .filter(m => m.role !== 'system')
+      .map(m => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }]
+      }));
+
+    const systemInstruction = messages.find(m => m.role === 'system');
+
+    const body: Record<string, unknown> = { contents };
+    if (systemInstruction) {
+      body.systemInstruction = { parts: [{ text: systemInstruction.content }] };
+    }
+
+    const model = this.chatModel.startsWith('gemini-') ? this.chatModel : 'gemini-2.0-flash';
+    const response = await requestUrl({
+      url: `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${this.geminiApiKey}`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    return response.json.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
   }
 
   async summarize(text: string): Promise<string> {

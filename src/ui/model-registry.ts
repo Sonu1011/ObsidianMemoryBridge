@@ -210,25 +210,53 @@ export async function fetchGeminiEmbeddingModels(apiKey: string): Promise<FetchR
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Antigravity  ({baseUrl}/v1/models — OpenAI-compatible shape)
+// Antigravity  (curated model list — same models the Antigravity app supports)
+// Routes through OpenRouter, so fetches live list when API key is available.
 // ─────────────────────────────────────────────────────────────────────────────
 
-export async function fetchAntigravityModels(baseUrl: string): Promise<FetchResult> {
-  try {
-    const resp = await fetch(`${baseUrl}/v1/models`, { signal: AbortSignal.timeout(5000) });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    // Accepts either OpenAI shape { data: [{id}] } or plain { models: [{id}] }
-    const data = await resp.json() as {
-      data?: { id: string }[];
-      models?: { id: string }[];
-    };
-    const list = data.data ?? data.models ?? [];
-    return { models: list.map(m => m.id), fromApi: true };
-  } catch (e) {
-    return {
-      models: [],
-      fromApi: false,
-      error: `Antigravity unreachable at ${baseUrl} — is the server running? (${errMsg(e)})`,
-    };
+/**
+ * Curated list of popular models available through Antigravity.
+ * Used as a fallback when the OpenRouter API is unreachable or no key is set.
+ */
+const ANTIGRAVITY_CURATED_MODELS = [
+  'anthropic/claude-sonnet-4',
+  'anthropic/claude-3.5-haiku',
+  'google/gemini-2.5-flash-preview',
+  'google/gemini-2.5-pro-preview',
+  'google/gemini-2.0-flash-001',
+  'openai/gpt-4.1',
+  'openai/gpt-4.1-mini',
+  'openai/gpt-4.1-nano',
+  'openai/o4-mini',
+  'deepseek/deepseek-r1',
+  'deepseek/deepseek-chat-v3-0324',
+  'meta-llama/llama-4-maverick',
+  'meta-llama/llama-4-scout',
+  'qwen/qwen3-235b-a22b',
+];
+
+export async function fetchAntigravityModels(openrouterApiKey?: string): Promise<FetchResult> {
+  // If user has an OpenRouter API key, fetch the full live catalogue
+  if (openrouterApiKey) {
+    try {
+      const resp = await fetch('https://openrouter.ai/api/v1/models', {
+        headers: { Authorization: `Bearer ${openrouterApiKey}` },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json() as { data: { id: string; name: string }[] };
+      const models = data.data.map(m => m.id).sort();
+      return { models, fromApi: true };
+    } catch (e) {
+      // Fall through to curated list
+      console.warn('[ModelRegistry] OpenRouter fetch failed for Antigravity, using curated list:', errMsg(e));
+    }
   }
+
+  // Return the curated static list (always works, no network needed)
+  return {
+    models: ANTIGRAVITY_CURATED_MODELS,
+    fromApi: false,
+  };
 }
+
